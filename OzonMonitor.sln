@@ -1,0 +1,64 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace OzonMonitor;
+
+internal sealed record Account(string Login, string FullName, string Role);
+
+internal sealed class PracticeData(string connectionString)
+{
+    private static SqlParameter Number(string name, int? value) =>
+        new(name, SqlDbType.Int) { Value = (object?)value ?? DBNull.Value };
+
+    private DataTable Read(string sql, params SqlParameter[] values)
+    {
+        using var connection = new SqlConnection(connectionString);
+        connection.Open();
+        using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddRange(values);
+        using var reader = command.ExecuteReader();
+        var table = new DataTable();
+        table.Load(reader);
+        return table;
+    }
+
+    public Account? SignIn(string login)
+    {
+        var users = Read("""
+            SELECT users.Login, users.FullName, roles.Name AS RoleName
+            FROM dbo.Users AS users
+            JOIN dbo.Roles AS roles ON roles.RoleId = users.RoleId
+            WHERE users.Login = @login;
+            """, new SqlParameter("@login", SqlDbType.NVarChar, 40) { Value = login });
+        if (users.Rows.Count != 1)
+            return null;
+
+        var row = users.Rows[0];
+        return new Account(row.Field<string>("Login")!, row.Field<string>("FullName")!, row.Field<string>("RoleName")!);
+    }
+
+    public DataTable Catalog()
+    {
+        return Read("""
+            SELECT product.ProductId AS Id, product.Picture AS [Изображение],
+                category.Name AS [Категория], product.Name AS [Модель],
+                product.Manufacturer AS [Производитель], product.Composition AS [Материал],
+                product.BasePrice AS [Цена, руб.], COALESCE(stock.Total,0) AS [Остаток],
+                CASE WHEN stock.Total > 5 THEN N'много' ELSE N'мало' END AS [Наличие],
+                product.Description AS [Описание], subcategory.Name AS [Подкатегория]
+            FROM dbo.Products AS product
+            JOIN dbo.Subcategories AS subcategory ON subcategory.SubcategoryId=product.SubcategoryId
+            JOIN dbo.Categories AS category ON category.CategoryId=subcategory.CategoryId
+            OUTER APPLY (SELECT SUM(CONVERT(bigint, Available)) AS Total
+                FROM dbo.Stock WHERE ProductId=product.ProductId) AS stock
+            ORDER BY product.Name, product.ProductId;
+            """);
+    }
+
+    public DataTable Variants(int productId) => Read("""
+        SELECT stock.StockId AS Id, size.Label AS [Вариант], stock.OfferId AS [Артикул], stock.OzonSku AS [SKU Ozon], stock.Available AS [Остаток]
+        FROM dbo.Stock AS stock JOIN dbo.Sizes AS size ON stock.SizeId=size.SizeId
+        WHERE stock.ProductId=@product ORDER BY size.SizeId;
+        """, Number("@product", productId));
+
+}
